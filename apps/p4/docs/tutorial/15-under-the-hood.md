@@ -17,7 +17,8 @@ follow.
 - **The access index:** who gets what, computed in memory, top down, from grants, links, presence and switches.
 - **Admission and seals:** how a kind's object learns a caller's ticks (`admitThing`, `Gives`) and loses members at
   once.
-- **Deletion (option R)** and **data and migrations** (`evolveTable`, a kind's next version with `Kind.evolve`, grant
+- **A sign-in's links:** the base's table of open links by sign-in, so a revoke closes exactly that device's.
+- **Deletion (option R)** and **data and migrations** (`evolveTable`, a kind's next version with `Kind.evolve`, tick
   rows read through `tickMapping`).
 - **Changing code while p4 runs:** a plugin change reloads in place; a base change asks for a restart, after which
   pages reload and Durable resumes the workers; why p4's code is one shared copy.
@@ -41,7 +42,7 @@ from Everyone here.*
       <div class="h">10:03 · after Anna's ✕</div>
       <div class="row"><span class="badge k-notes">N</span> Bread <span class="muted">· Anna</span></div>
       <div class="row"><span class="badge k-notes">N</span> Eggs <span class="muted">· Weekly shop</span></div>
-      <div class="note">No reload: Leo's reference lost add, edit and remove; withGranted(ref, "add", ...) is undefined.</div>
+      <div class="note">No reload: Leo's reference lost add, edit and remove; withTicks(ref, "write") is undefined.</div>
     </div>
   </div>
 </div>
@@ -66,7 +67,7 @@ flowchart TB
     T[("things.things, .workspaces<br/><small>things, the tree</small>")]
     L[("things.links<br/><small>thing in workspace</small>")]
     M[("members, switches<br/><small>who is in, what shows</small>")]
-    G[("things.grants<br/><small>one tick, one source</small>")]
+    G[("things.ticks<br/><small>one tick, one source</small>")]
     P[("people tables<br/><small>persons, groups</small>")]
     IX["access index<br/><small>in memory, per workspace</small>"]
   end
@@ -91,22 +92,23 @@ classDef later fill:#ffffff,stroke:#9aa3ad,stroke-dasharray:4 3,color:#69707a;
 | `things.links` | a thing linked in a workspace, with its kind; the last link going takes the thing |
 | `things.workspace-members` | a party put into a workspace, and by whom |
 | `things.switches` | a thing or party from above, shown or hidden in a workspace by hand |
-| `things.grants` | one tick, on one thing, for one party, written in one workspace, by one source, given or withheld, at the kind's version (its contract's) |
+| `things.ticks` | one tick, on one thing, for one party, written in one workspace, by one source, given or withheld, at the kind's version (its contract's) |
 | `things.persons`, `groups`, `group-members`, `group-managers`, `invites`, `sign-outs` | people (the owner flag on a person), groups and who manages them, invite links (hashed), sign-ins still to end |
+| `sign-in.sign-ins`, `sign-in.identities` | the sign-in plugin's: a sign-in (its secret's hash, provider and subject, label, kind, the person, when made and last used), and an identity a provider proved, mapped to its person |
 | `things.pending`, `things.removing` | bookkeeping, each row written in the commit that makes it due: hook runs still owed, workspace removals in progress |
 
 **Cells are rows.** A cell of the Who may table (chapter 7) is the rows of one party and tick there, from every source:
 Groceries in Family has Write for Everyone here (source: the kind's defaults of chapter 1), Read for Everyone here and
 the agents and Write for the agents (source: manual, Anna's clicks in chapters 2 and 3). Anna has no row of her own:
 server code made Groceries, and she holds every people tick as the owner, a route without rows. ✕ on Leo's own row is a
-row with `gives: false`. `setTick` replaces the manual source's row; `setGrants` replaces every row of one source, all
+row with `gives: false`. `setTick` replaces the manual source's row; `setTicks` replaces every row of one source, all
 or none.
 
 **What the target adds,** each written in the commit it belongs to:
 
 | Table (target) | One row is |
 |---|---|
-| `things.things` (new columns) | a thing's `familyMember`, `version` and `config` |
+| `things.things` (new columns) | a thing's `familyMember`, `version`, `config` and `linkCount` (how many workspaces link it, kept in the commit that links or unlinks it) |
 | `things.pending-makes` | a make from `making` until its `made` has run: new id, parent, kind, family member and version, resolved input, source, phase (`making`, then `committed`), retry state; a restart finds a committed make whose `made` didn't finish and runs `made` again |
 | `things.seeds` | a seed key per workspace and kind, and its thing, or `removed` once people removed it, so a retried `made` doesn't bring it back |
 | `things.requests` | a request, its derived reply address and its `RequestOutcome` (chapter 10) |
@@ -128,9 +130,14 @@ sign-ins, `made` hooks and seeds.
 ## The access index
 
 Who gets what isn't a table: the **access index** computes it in memory, inside the store's object. A workspace loads
-with a handful of reads; each workspace's result comes from its parent's and is kept. After a commit nothing is
-patched: the touched workspaces are read again, results at and below them dropped, and their watchers asked. Only a
-changed answer is told.
+with a handful of reads; each workspace's result comes from its parent's and is kept. After a commit, **access is
+never patched**: links, grants, switches, members and workspace lines are access facts, and the touched workspaces are
+read again whole, results at and below them dropped, and their watchers asked. **Facts that decide no access are
+patched by key** (decision 176): the index keeps one entry per thing a loaded workspace links (its name, family member
+and link count), shared by every workspace that links it; a rename is one keyed read of that thing, and only the
+watchers at or below a workspace linking it are asked (a count alone asks nobody: no answer carries it). Only a
+changed answer is told, as a new object, so a rename re-admits each holder of the thing once (every reference's `name`
+comes from its answer).
 
 The rules go top down, as chapters 3 to 7 taught them:
 1. **Things come down** unless a switch or the workspace's default hides them. A thing takes the grants written where
@@ -173,7 +180,7 @@ sequenceDiagram
   N->>N: admitThing: allowed, granted [read]: Read's members only, attempt sealed
   end
   N-->>L: reference loses add, edit, remove, setOrder
-  L->>L: withGranted(ref, "add", ...) is undefined: add box gone
+  L->>L: withTicks(ref, "write") is undefined: add box gone
 ```
 
 - **A changed decision seals the attempt at once:** running calls are rejected, and a new attempt admits with the new
@@ -184,6 +191,22 @@ sequenceDiagram
   registered kind's (its plugin just reloaded), the caller is denied briefly, "catching up", rather than given names
   that mean something else.
 - **This is why chapter 2's tools check at the call:** `HeldThing.granted` is the offer; the reference is the truth.
+
+## A sign-in's links
+
+**Problem.** Leo signs out his phone on `/me`, but his phone's page holds a link opened with that sign-in. Ending the
+sign-in's row is not enough: the open link must close too, and only that one: his laptop stays signed in. **Rule:**
+the base keeps a table of open links by sign-in. Leo's principal on that link is `{ kind: "person", id, name,
+signIn }`; the server records the link under `signIn` before any plugin's hook sees it and drops it when it closes.
+A revoke deletes the sign-in's row, then asks the base to close that sign-in's links (`ServerRuntime.closeLinks`).
+
+- **No window between them:** an open records first, then the sign-in plugin's hook checks that the sign-in still
+  exists; a revoke deletes first, then closes. Either the check sees the row gone, or the close finds the link. The
+  check reads the sign-in off the link's token, so it holds also when the plugin reloaded between the link's
+  authentication and its open.
+- **One person, one caller:** every host keys principals by `callerKey` (`person:<id>`), so Leo's phone and laptop
+  share his objects; only the link table tells the sign-ins apart.
+- **Nothing is kept for a sign-in without open links:** its entry goes with its last link.
 
 ## Deletion: option R
 
@@ -316,7 +339,7 @@ A history is never edited in place: a Pi that deployed version 2 has cells of ve
 way, through the kind's one version. A kind's ticks are part of its Chord contract, so a tick renamed, split, removed
 or giving other members is the kind's next version, written with `Kind.evolve(editor, data?)`: the editor takes Chord's
 `evolve` edits (`addTick`, `removeTick`, `renameTick`, `changeTick`, `splitTick`, and the member edits), `data` the
-things layer's own data that changes with it. Grant rows record the version they were written at; the access index
+things layer's own data that changes with it. Tick rows record the version they were written at; the access index
 reads an older row through Chord's `tickMapping(Kind.contract, row.version)`: a renamed tick under its new name, a
 split one as each target, a removed one as nothing. Rows are written back at the current version with their next
 write. The canvas, dropping its unused Export tick, in the target form (main's canvas still has `ticksVersion: 2` and
@@ -329,7 +352,7 @@ export const CanvasKind = CanvasKindV1.evolve((e) => e.removeTick("export"));
 ```
 
 What `evolve` can't do is change whether a member is given by a tick: a member no tick gave that a tick now gives (or
-the reverse) starts a new history (a new `defineThing` with its own version), and grant rows written before it count
+the reverse) starts a new history (a new `defineThing` with its own version), and tick rows written before it count
 for nothing. Decide what each tick gives in version 1.
 
 ## Changing code while p4 runs
@@ -405,6 +428,7 @@ clears "Milk". No call from before the restart can still be running.
 | `admitThing`, `Gives`, seals | a reference loses members the moment a tick goes; running calls are rejected |
 | option R (pending row, counted calls, rerun) | a late write is removed; a kind writes only a repeatable `deleted` |
 | `evolveTable`, a kind's `version` with `Kind.evolve` and `tickMapping` | stored data and grants survive changes from p4's first deploy on |
+| the links by sign-in | a revoke closes exactly that sign-in's open links, never another device's |
 | live reload, restart needed | a plugin change restarts nothing; a base change is named by the apply and applied by a restart, after which pages reload and Durable resumes the workers |
 
 Next: [16 · Reference](16-reference.md), every API by host with the chapter that introduces it.
