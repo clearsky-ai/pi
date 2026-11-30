@@ -152,6 +152,13 @@ export AZURE_OPENAI_BASE_URL=https://your-resource.ai.azure.com
 export AZURE_OPENAI_RESOURCE_NAME=your-resource
 ```
 
+To use Microsoft Entra ID instead of a key, set `AZURE_OPENAI_AUTH=entra` (clearsky-ai fork). Requests then authenticate with `DefaultAzureCredential` from `@azure/identity`: an `az login` session, the Azure Developer CLI, VS Code, environment credentials, or a managed identity. The principal needs the *Cognitive Services OpenAI User* role on the resource. A key stored with `/login` still takes precedence.
+
+```bash
+export AZURE_OPENAI_AUTH=entra
+export AZURE_OPENAI_RESOURCE_NAME=your-resource
+```
+
 Resource root URLs under `ai.azure.com`, `cognitiveservices.azure.com`, and `openai.azure.com` are normalized to the OpenAI API path.
 
 Pi sends the model ID as the deployment name. If a deployment has a different name, map it with `AZURE_OPENAI_DEPLOYMENT_NAME_MAP`:

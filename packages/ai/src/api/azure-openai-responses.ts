@@ -8,6 +8,7 @@ import { headersToRecord } from "../utils/headers.ts";
 import { getIdentityHeaders } from "../utils/identity.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { getDeclaredTools, resolveTranscript } from "../utils/transcript.ts";
+import { azureEntraTokenProvider, isAzureEntraApiKey } from "./azure-entra.ts";
 import { type AzureEndpointOptions, resolveAzureConfig, resolveDeploymentName } from "./azure-openai-config.ts";
 import { createGrammarToolInputProperties } from "./constrained-sampling.ts";
 import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.ts";
@@ -68,7 +69,7 @@ export const stream: StreamFunction<"azure-openai-responses", AzureOpenAIRespons
 			if (!apiKey) {
 				throw new Error(`No API key for provider: ${model.provider}`);
 			}
-			const client = createClient(model, apiKey, options);
+			const client = await createClient(model, apiKey, options);
 			const grammarToolInputProperties = createGrammarToolInputProperties(
 				getDeclaredTools(normalizedContext.messages),
 				model.compat?.supportsOpenAIGrammarTools ?? false,
@@ -147,7 +148,11 @@ export const streamSimple: StreamFunction<"azure-openai-responses", SimpleStream
 	} satisfies AzureOpenAIResponsesOptions);
 };
 
-function createClient(model: Model<"azure-openai-responses">, apiKey: string, options?: AzureOpenAIResponsesOptions) {
+async function createClient(
+	model: Model<"azure-openai-responses">,
+	apiKey: string,
+	options?: AzureOpenAIResponsesOptions,
+) {
 	const headers = { ...getIdentityHeaders(model, options?.identity), ...model.headers };
 
 	if (options?.headers) {
@@ -156,8 +161,11 @@ function createClient(model: Model<"azure-openai-responses">, apiKey: string, op
 
 	const { baseUrl, apiVersion } = resolveAzureConfig(model, options);
 
+	// Entra ID (AZURE_OPENAI_AUTH=entra): a token provider instead of the api-key header.
+	const auth = isAzureEntraApiKey(apiKey) ? { azureADTokenProvider: await azureEntraTokenProvider() } : { apiKey };
+
 	return new AzureOpenAI({
-		apiKey,
+		...auth,
 		apiVersion,
 		dangerouslyAllowBrowser: true,
 		fetch: options?.fetch,
